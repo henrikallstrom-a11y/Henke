@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ambulansloppet — HLR-quizspel</title>
+  <style>
+    /* ============================================
+       Ambulansloppet – 8-bitars känsla i <canvas>
+       All grafik är ritad i canvas. Ingen extern dependency.
+       ============================================ */
+
+    :root{
+      --bg:#0b0e14;           /* mörk bakgrund */
+      --fg:#e6e6e6;           /* ljus text */
+      --accent:#23d18b;       /* grön accent */
+      --accent2:#29b6f6;      /* blå accent */
+      --danger:#ff5252;       /* röd */
+      --warning:#ffcc00;      /* gul */
+      --pane:#121620;         /* panelbakgrund */
+      --muted:#97a0af;        /* sekundär text */
+    }
+
+    html, body{
+      height:100%;
+      margin:0;
+      background:var(--bg);
+      color:var(--fg);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      overflow:hidden;
+      user-select:none;
+    }
+
+    #wrap{
+      position:fixed; inset:0;
+      display:grid; grid-template-rows:auto 1fr auto; gap:8px;
+      padding:12px; box-sizing:border-box;
+    }
+
+    header, footer{
+      display:flex; align-items:center; justify-content:space-between;
+      gap:12px; background:var(--pane); border:1px solid #1b2230;
+      border-radius:12px; padding:8px 12px;
+      box-shadow:0 2px 0 rgba(0,0,0,.3) inset, 0 6px 24px rgba(0,0,0,.25);
+    }
+
+    header h1{ font-size:16px; margin:0; letter-spacing:.5px; }
+    header small{ color:var(--muted); }
+
+    #gameArea{
+      position:relative; background:#0a0d13; border:1px solid #1b2230;
+      border-radius:12px; overflow:hidden; display:flex; align-items:center; justify-content:center;
+      box-shadow: 0 12px 40px rgba(0,0,0,.35) inset;
+    }
+    canvas{ width:100%; height:100%; image-rendering: pixelated; }
+
+    /* HUD */
+    #hud{
+      position:absolute; top:8px; left:8px; right:8px; display:flex; gap:8px; align-items:center;
+      font-size:12px; z-index:2;
+    }
+    .chip{ background:rgba(0,0,0,.35); border:1px solid #1b2230; border-radius:8px; padding:6px 8px; }
+    .bar{ width:140px; height:10px; background:#18202e; border:1px solid #2a384f; border-radius:6px; overflow:hidden; }
+    .bar span{ display:block; height:100%; background:linear-gradient(90deg, var(--accent2), var(--accent)); width:0%; }
+
+    /* Overlays (start, quiz, game over, win) */
+    .overlay{ position:absolute; inset:0; display:none; place-items:center; background:rgba(0,0,0,.55); z-index:5; }
+    .overlay.visible{ display:grid; }
+    .panel{ width:min(680px, 92vw); background:var(--pane); border:1px solid #1b2230; border-radius:16px; padding:18px; box-shadow:0 18px 60px rgba(0,0,0,.5); }
+
+    .title{ font-size:20px; margin:0 0 8px; }
+    .subtitle{ color:var(--muted); margin:0 0 16px; }
+
+    .btnRow{ display:flex; flex-wrap:wrap; gap:10px; margin-top:12px; }
+    button{ appearance:none; border:0; padding:10px 14px; border-radius:10px; font-weight:700; cursor:pointer; }
+    .primary{ background:var(--accent); color:#07210f; }
+    .secondary{ background:#1e2738; color:#d9e0ee; border:1px solid #2b3a52; }
+    .danger{ background:var(--danger); color:#2a0a0a; }
+
+    /* Quiz */
+    .qWrap{ display:grid; gap:12px; }
+    .qOptions{ display:grid; gap:8px; }
+    .qOptions button{ width:100%; text-align:left; border:1px solid #2b3a52; background:#121a28; color:#e9eef8; }
+    .qOptions button.correct{ border-color:#1faa6a; outline:2px solid #1faa6a; }
+    .qOptions button.wrong{ border-color:#c62828; outline:2px solid #c62828; }
+    .qExplain{ font-size:12px; color:var(--muted); }
+
+    /* Touch zones */
+    .touchZone{ position:absolute; top:0; bottom:0; width:50%; z-index:3; }
+    #leftZone{ left:0; }
+    #rightZone{ right:0; }
+    @media (hover:none){
+      .touchHint{ position:absolute; bottom:8px; left:0; right:0; text-align:center; font-size:12px; color:var(--muted); z-index:4; }
+    }
+
+    /* Footer controls */
+    .ctrls{ display:flex; align-items:center; gap:10px; }
+    input[type="range"]{ accent-color:var(--accent2); }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <header>
+      <h1>🚑 Ambulansloppet <small>— HLR-quiz för 10 nivåer</small></h1>
+      <div class="ctrls">
+        <label>Volym <input id="vol" type="range" min="0" max="1" step="0.01" value="0.3" /></label>
+        <button id="muteBtn" class="secondary">🔇 Tyst</button>
+      </div>
+    </header>
+
+    <div id="gameArea">
+      <canvas id="game" width="480" height="720" aria-label="Ambulansloppet spelcanvas" role="img"></canvas>
+      <div id="hud">
+        <span class="chip">Nivå: <b id="lvl">1</b>/10</span>
+        <span class="chip">Rekord: <b id="hiscore">1</b></span>
+        <span class="chip">Hastighet:
+          <span class="bar" aria-hidden="true"><span id="speedBar"></span></span>
+          <b id="speedVal" style="margin-left:6px"></b>
+        </span>
+      </div>
+
+      <!-- Touch controls -->
+      <div id="leftZone" class="touchZone" aria-hidden="true"></div>
+      <div id="rightZone" class="touchZone" aria-hidden="true"></div>
+      <div class="touchHint">Tryck vänster/höger sida för att styra</div>
+
+      <!-- Start overlay -->
+      <div id="startOL" class="overlay visible" role="dialog" aria-modal="true">
+        <div class="panel">
+          <h2 class="title">🚑 Ambulansloppet</h2>
+          <p class="subtitle">Styr ambulansen med <b>← →</b> eller tryck på skärmen. Undvik hinder. Efter varje nivå får du en <b>HLR-fråga</b> — rätt svar går vidare, fel svar startar om från nivå 1.</p>
+          <div class="btnRow">
+            <button id="startBtn" class="primary">Starta</button>
+            <button id="howBtn" class="secondary">Instruktion</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- How-to overlay -->
+      <div id="howOL" class="overlay" role="dialog" aria-modal="true">
+        <div class="panel">
+          <h3 class="title">Så spelar du</h3>
+          <ul>
+            <li>Styr vänster/höger med piltangenter eller skärmtryck.</li>
+            <li>Farten ökar för varje nivå. Undvik alla hinder.</li>
+            <li>När nivån är klar visas en HLR-fråga. <b>Rätt</b> = nästa nivå. <b>Fel</b> = omstart nivå 1.</li>
+            <li>Högsta nådda nivå sparas lokalt.</li>
+          </ul>
+          <div class="btnRow"><button id="howBack" class="primary">Tillbaka</button></div>
+        </div>
+      </div>
+
+      <!-- Quiz overlay -->
+      <div id="quizOL" class="overlay" role="dialog" aria-modal="true">
+        <div class="panel qWrap">
+          <h3 id="qTitle" class="title">HLR-fråga</h3>
+          <div id="qText"></div>
+          <div id="qOpts" class="qOptions"></div>
+          <div id="qExplain" class="qExplain"></div>
+          <div class="btnRow">
+            <button id="qNext" class="primary" style="display:none">Fortsätt</button>
+            <button id="qRetry" class="danger" style="display:none">Försök igen</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Game Over overlay -->
+      <div id="overOL" class="overlay" role="dialog" aria-modal="true">
+        <div class="panel">
+          <h3 class="title">Game Over</h3>
+          <p id="overReason" class="subtitle"></p>
+          <div class="btnRow">
+            <button id="overRestart" class="primary">Börja om</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Win overlay -->
+      <div id="winOL" class="overlay" role="dialog" aria-modal="true">
+        <div class="panel">
+          <h3 class="title">🏆 Du klarade allt!</h3>
+          <p class="subtitle">Snyggt jobbat – alla 10 nivåer och HLR-frågorna fixade.</p>
+          <div class="btnRow">
+            <button id="winRestart" class="primary">Spela igen</button>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <footer>
+      <small>Styrning: ← → eller tryck vänster/höger skärmhalva • 60 FPS • Canvas • Inget externbibliotek</small>
+      <small id="copyright">© 2025</small>
+    </footer>
+  </div>
+
+  <script>
+  /* ==========================================================
+     HUR FUNKAR KODEN (överblick)
+     - Canvas-rendering i 60 FPS via requestAnimationFrame.
+     - Klasser: Input, Player, Obstacle, LevelManager, QuizManager, Game.
+     - LevelManager håller nivåparametrar (fart, spawn-interval, gap mm).
+     - Spel-loop: uppdatera dt -> spawn hinder -> flytta objekt -> kollision -> målprogress.
+     - När nivån är klar pausas spelet och QuizManager visar fråga. Rätt/fel avgör flödet.
+     - Ljud skapas via enkelt Web Audio API (pling/krasch/klick). Volym kan regleras.
+     - UI-överlägg (start, instruktion, quiz, over, win) styrs via CSS-klasser.
+     - LocalStorage sparar högsta nådda nivå (rekord).
+     ========================================================== */
+
+  // ===================== HLR-FRÅGOR (exakt enligt prompten) =====================
+  const HLR_FRAGOR = [
+    {
+      question: "Vad är rätt kompressionstakt för vuxen-HLR?",
+      options: ["60–80/min", "100–120/min", "140–160/min"],
+      correctIndex: 1,
+      explanation: "Rekommenderad takt är cirka 100–120 kompressioner per minut."
+    },
+    {
+      question: "Hur djupt ska bröstkompressioner vara på en vuxen?",
+      options: ["2–3 cm", "5–6 cm", "Minst 7 cm"],
+      correctIndex: 1,
+      explanation: "Sikta på 5–6 cm djup med full återfjädring mellan kompressionerna."
+    },
+    {
+      question: "Vad gör du först när du hittar en person som möjligen är medvetslös?",
+      options: ["Börja med inblåsningar direkt", "Kontrollera medvetande och andning", "Ge vatten"],
+      correctIndex: 1,
+      explanation: "Säkerställ medvetandegrad och normal andning innan åtgärder."
+    },
+    {
+      question: "Vilket är förhållandet kompressioner–inblåsningar för vuxen?",
+      options: ["15:2", "30:2", "50:5"],
+      correctIndex: 1,
+      explanation: "Standard för vuxna är 30 kompressioner följt av 2 inblåsningar."
+    },
+    {
+      question: "När ska du larma 112?",
+      options: ["Efter fem minuter HLR", "Så snart som möjligt när personen inte andas normalt", "Endast om ingen AED finns"],
+      correctIndex: 1,
+      explanation: "Larma tidigt vid misstänkt hjärtstopp (onormal eller ingen andning)."
+    },
+    {
+      question: "Var placerar du händerna vid kompressioner?",
+      options: ["Övre delen av bröstbenet", "Mitten av bröstbenet", "Vänster brösthalva"],
+      correctIndex: 1,
+      explanation: "Placera händerna mitt på bröstbenet för effektiv kompression."
+    },
+    {
+      question: "Hur länge ska du kontrollera andning?",
+      options: ["Max 10 sekunder", "1 minut", "Tills ambulansen kommer"],
+      correctIndex: 0,
+      explanation: "Titta, lyssna, känn i högst 10 sekunder."
+    },
+    {
+      question: "När ska AED användas?",
+      options: ["Endast av sjukvårdspersonal", "Så snart den anländer och kan kopplas på", "Aldrig utomhus"],
+      correctIndex: 1,
+      explanation: "Starta AED omedelbart när den finns tillgänglig och följ röstinstruktionerna."
+    },
+    {
+      question: "Vad gör du efter en chock från AED?",
+      options: ["Väntar i 2 minuter", "Fortsätter HLR direkt i 2 minuter", "Tar bort elektroderna"],
+      correctIndex: 1,
+      explanation: "Återuppta HLR direkt efter analys/chock enligt AEDs instruktioner."
+    },
+    {
+      question: "Varför är ett hårt underlag viktigt vid kompressioner?",
+      options: ["Det gör mindre ont", "För att kraften ska nå hjärtat effektivt", "För att undvika buller"],
+      correctIndex: 1,
+      explanation: "Hårt underlag gör kompressionerna mer effektiva."
+    }
+  ];
+
+  // ===================== Nivådata =====================
+  const LEVELS = [
+    { speed:180, spawn:900,  gapMin:90,  gapMax:130, wMin:40,  wMax:60  }, // 1
+    { speed:200, spawn:850,  gapMin:85,  gapMax:125, wMin:45,  wMax:65  }, // 2
+    { speed:220, spawn:800,  gapMin:80,  gapMax:120, wMin:50,  wMax:70  }, // 3
+    { speed:250, spawn:760,  gapMin:78,  gapMax:115, wMin:55,  wMax:75  }, // 4
+    { speed:280, spawn:720,  gapMin:75,  gapMax:110, wMin:60,  wMax:80  }, // 5
+    { speed:310, spawn:680,  gapMin:72,  gapMax:105, wMin:60,  wMax:85  }, // 6
+    { speed:340, spawn:640,  gapMin:70,  gapMax:100, wMin:65,  wMax:90  }, // 7
+    { speed:370, spawn:600,  gapMin:68,  gapMax:95,  wMin:70,  wMax:95  }, // 8
+    { speed:400, spawn:560,  gapMin:65,  gapMax:92,  wMin:70,  wMax:100 }, // 9
+    { speed:440, spawn:520,  gapMin:62,  gapMax:90,  wMin:75,  wMax:105 }  // 10
+  ];
+
+  // Måldistans per nivå (pixlar) – överkomligt men märkbart svårare
+  function levelTarget(levelIdx){
+    // Väx med nivå och fart, 12–20 sekunder speltid ungefär
+    const base = 2200; // px
+    return Math.round(base + levelIdx * 250 + LEVELS[levelIdx].speed * 6);
+  }
+
+  // ===================== Ljud (enkla beep/pling) =====================
+  const AudioSys = (()=>{
+    let ctx=null, gain=null, muted=false;
+    function ensure(){ if(!ctx){ ctx = new (window.AudioContext||window.webkitAudioContext)(); gain = ctx.createGain(); gain.gain.value = parseFloat(document.getElementById('vol').value||0.3); gain.connect(ctx.destination);} }
+    function setVolume(v){ ensure(); gain.gain.value=v; }
+    function toggleMute(){ muted=!muted; if(gain) gain.gain.value = muted?0:parseFloat(document.getElementById('vol').value||0.3); return muted; }
+    function beep(type='sine', freq=440, dur=0.08, vol=0.6){ if(!ctx) return; if(gain.gain.value===0) return; const o=ctx.createOscillator(); const g=ctx.createGain(); o.type=type; o.frequency.value=freq; g.gain.value=vol; o.connect(g); g.connect(gain); const t=ctx.currentTime; o.start(t); o.stop(t+dur); g.gain.setValueAtTime(vol,t); g.gain.exponentialRampToValueAtTime(0.001,t+dur);
+    }
+    return { ensure, setVolume, toggleMute, beep };
+  })();
+
+  // ===================== Hjälpfunktioner =====================
+  const clamp = (v,min,max)=> Math.max(min, Math.min(max, v));
+  const rand = (a,b)=> a + Math.random()*(b-a);
+  const irand = (a,b)=> Math.floor(rand(a,b+1));
+
+  // ===================== Input =====================
+  class Input{
+    constructor(elLeft, elRight){
+      this.left=false; this.right=false;
+      window.addEventListener('keydown', e=>{
+        if(e.key==='ArrowLeft'){ this.left=true; e.preventDefault(); }
+        if(e.key==='ArrowRight'){ this.right=true; e.preventDefault(); }
+      });
+      window.addEventListener('keyup', e=>{
+        if(e.key==='ArrowLeft'){ this.left=false; }
+        if(e.key==='ArrowRight'){ this.right=false; }
+      });
+      const setTouch=(zone,dir)=>{
+        zone.addEventListener('pointerdown', e=>{ (dir<0? this.left=true : this.right=true); });
+        zone.addEventListener('pointerup',   e=>{ (dir<0? this.left=false: this.right=false); });
+        zone.addEventListener('pointercancel', e=>{ this.left=false; this.right=false; });
+        zone.addEventListener('pointerleave',  e=>{ this.left=false; this.right=false; });
+      };
+      setTouch(elLeft,-1); setTouch(elRight,1);
+    }
+  }
+
+  // ===================== Player =====================
+  class Player{
+    constructor(x,y){
+      this.x=x; this.y=y; this.w=36; this.h=56; // ambulans storlek
+      this.vx=0; this.maxV=220; this.acc=900; this.friction=0.88;
+      this.blinkT=0; // för blåljus
+    }
+    reset(x,y){ this.x=x; this.y=y; this.vx=0; }
+    update(dt,input,road){
+      // sidacceleration
+      if(input.left) this.vx -= this.acc*dt; if(input.right) this.vx += this.acc*dt;
+      // friktion om ingen input
+      if(!(input.left||input.right)) this.vx*=this.friction;
+      this.vx = clamp(this.vx, -this.maxV, this.maxV);
+      this.x += this.vx*dt;
+      // håll inom vägen
+      this.x = clamp(this.x, road.x + 6, road.x + road.w - this.w - 6);
+      this.blinkT += dt;
+    }
+    draw(g){
+      // kropp
+      g.fillStyle = '#e8e8e8';
+      g.fillRect(this.x, this.y, this.w, this.h);
+      // rutor
+      g.fillStyle = '#222831';
+      g.fillRect(this.x+6, this.y+8, this.w-12, 12);
+      // röd kors
+      g.fillStyle = '#d32f2f';
+      g.fillRect(this.x+this.w/2-6, this.y+26, 12, 3);
+      g.fillRect(this.x+this.w/2-1.5, this.y+20, 3, 15);
+      // blåljus blink (två frames)
+      const on = Math.floor(this.blinkT*6)%2===0;
+      g.fillStyle = on? '#29b6f6' : '#1565c0';
+      g.fillRect(this.x+4, this.y-6, 8, 6);
+      g.fillRect(this.x+this.w-12, this.y-6, 8, 6);
+      // hjul
+      g.fillStyle = '#101417';
+      g.fillRect(this.x+4, this.y+this.h-6, 10, 6);
+      g.fillRect(this.x+this.w-14, this.y+this.h-6, 10, 6);
+    }
+    aabb(){ return {x:this.x, y:this.y, w:this.w, h:this.h}; }
+  }
+
+  // ===================== Obstacle =====================
+  class Obstacle{
+    constructor(x,w,y,speed,color){ this.x=x; this.w=w; this.y=y; this.h=irand(24,42); this.speed=speed; this.color=color; }
+    update(dt){ this.y += this.speed*dt; }
+    draw(g){ g.fillStyle=this.color; g.fillRect(this.x, this.y, this.w, this.h); }
+    aabb(){ return {x:this.x, y:this.y, w:this.w, h:this.h}; }
+    offscreen(h){ return this.y>h+10; }
+  }
+
+  // ===================== Level Manager =====================
+  class LevelManager{
+    constructor(){ this.level=1; this.hiscore = parseInt(localStorage.getItem('ambulans_hiscore_level')||'1',10); }
+    params(){ return LEVELS[this.level-1]; }
+    next(){ this.level = clamp(this.level+1,1,10); this.updateHiscore(); }
+    reset(){ this.level = 1; }
+    updateHiscore(){ if(this.level>this.hiscore){ this.hiscore=this.level; localStorage.setItem('ambulans_hiscore_level', String(this.hiscore)); } }
+  }
+
+  // ===================== Quiz Manager =====================
+  class QuizManager{
+    constructor(){ this.idx=0; }
+    forLevel(level){ this.idx = clamp(level-1,0,HLR_FRAGOR.length-1); return HLR_FRAGOR[this.idx]; }
+  }
+
+  // ===================== Kollisionshjälp =====================
+  function intersects(a,b){ return a.x<b.x+b.w && a.x+a.w>b.x && a.y<b.y+b.h && a.y+a.h>b.y; }
+
+  // ===================== Game =====================
+  const canvas = document.getElementById('game');
+  const g = canvas.getContext('2d');
+  const hudLvl=document.getElementById('lvl');
+  const hudHi=document.getElementById('hiscore');
+  const speedBar=document.getElementById('speedBar');
+  const speedVal=document.getElementById('speedVal');
+
+  const startOL = document.getElementById('startOL');
+  const howOL   = document.getElementById('howOL');
+  const quizOL  = document.getElementById('quizOL');
+  const overOL  = document.getElementById('overOL');
+  const winOL   = document.getElementById('winOL');
+  const overReason = document.getElementById('overReason');
+
+  const qTitle=document.getElementById('qTitle');
+  const qText=document.getElementById('qText');
+  const qOpts=document.getElementById('qOpts');
+  const qExplain=document.getElementById('qExplain');
+  const qNext=document.getElementById('qNext');
+  const qRetry=document.getElementById('qRetry');
+
+  const leftZone=document.getElementById('leftZone');
+  const rightZone=document.getElementById('rightZone');
+
+  const input = new Input(leftZone, rightZone);
+  const levels = new LevelManager();
+  const quiz = new QuizManager();
+  const player = new Player(200, canvas.height-120);
+
+  let gameState = 'menu'; // menu | playing | quiz | over | win
+  let road = { x: 80, w: canvas.width-160 };
+  let obstacles=[];
+  let spawnTimer=0, spawnInterval=1000;
+  let distance=0, target=levelTarget(0);
+  let lastTime=0;
+
+  function resize(){
+    const area = document.getElementById('gameArea');
+    const {clientWidth:cw, clientHeight:ch} = area;
+    // Behåll porträttförhållande ~2:3
+    let w=cw, h=ch;
+    const aspect = 2/3; // 0.666...
+    if(w/h>1/aspect){ w = h/aspect; } else { h = w*aspect; }
+    canvas.style.width=w+'px'; canvas.style.height=h+'px';
+    // Interna pixlar behålls 480x720 för konsistens
+  }
+  window.addEventListener('resize', resize); resize();
+
+  // UI-knappar
+  document.getElementById('startBtn').onclick = ()=>{ startGame(); };
+  document.getElementById('howBtn').onclick   = ()=>{ startOL.classList.remove('visible'); howOL.classList.add('visible'); };
+  document.getElementById('howBack').onclick  = ()=>{ howOL.classList.remove('visible'); startOL.classList.add('visible'); };
+  document.getElementById('overRestart').onclick = ()=>{ startGame(true); };
+  document.getElementById('winRestart').onclick = ()=>{ startGame(true); };
+
+  // Ljudkontroller
+  const vol = document.getElementById('vol');
+  const muteBtn = document.getElementById('muteBtn');
+  vol.addEventListener('input', ()=>{ AudioSys.ensure(); AudioSys.setVolume(parseFloat(vol.value)); });
+  muteBtn.addEventListener('click', ()=>{
+    AudioSys.ensure(); const muted = AudioSys.toggleMute(); muteBtn.textContent = muted? '🔈 Ljud på' : '🔇 Tyst';
+  });
+
+  function startGame(resetLevel=false){
+    AudioSys.ensure();
+    if(resetLevel) levels.reset();
+    gameState='playing';
+    startOL.classList.remove('visible'); howOL.classList.remove('visible'); quizOL.classList.remove('visible'); overOL.classList.remove('visible'); winOL.classList.remove('visible');
+
+    const p = levels.params();
+    player.reset(road.x + road.w/2 - player.w/2, canvas.height-120);
+    obstacles.length=0; spawnTimer=0; spawnInterval=p.spawn; distance=0; target=levelTarget(levels.level-1);
+
+    updateHud();
+    AudioSys.beep('square', 660, 0.07, 0.4);
+  }
+
+  function updateHud(){
+    const p = levels.params();
+    hudLvl.textContent = String(levels.level);
+    hudHi.textContent  = String(levels.hiscore);
+    const pct = (p.speed-LEVELS[0].speed)/(LEVELS[LEVELS.length-1].speed-LEVELS[0].speed);
+    speedBar.style.width = Math.round(clamp(pct,0,1)*100)+'%';
+    speedVal.textContent = p.speed + ' px/s';
+  }
+
+  function levelClear(){
+    // visa quiz
+    gameState='quiz';
+    const q = quiz.forLevel(levels.level);
+    qTitle.textContent = `HLR-fråga – Nivå ${levels.level}`;
+    qText.textContent = q.question;
+    qOpts.innerHTML=''; qExplain.textContent=''; qNext.style.display='none'; qRetry.style.display='none';
+    q.options.forEach((opt,idx)=>{
+      const b=document.createElement('button'); b.textContent=opt; b.className='';
+      b.onclick=()=>{
+        [...qOpts.children].forEach(btn=>btn.disabled=true);
+        const correct = idx===q.correctIndex;
+        if(correct){ b.classList.add('correct'); qExplain.textContent='Rätt! '+q.explanation; qNext.style.display='inline-block'; AudioSys.beep('triangle', 880, 0.1, 0.5); AudioSys.beep('triangle', 1175, 0.12, 0.45); }
+        else{ b.classList.add('wrong'); qExplain.textContent='Fel. '+q.explanation; qRetry.style.display='inline-block'; AudioSys.beep('sawtooth', 180, 0.14, 0.5); AudioSys.beep('sawtooth', 140, 0.18, 0.45); }
+      };
+      qOpts.appendChild(b);
+    });
+    qNext.onclick=()=>{
+      levels.updateHiscore();
+      if(levels.level>=10){ // klar sista nivå + rätt svar
+        gameState='win'; quizOL.classList.remove('visible'); winOL.classList.add('visible'); AudioSys.beep('square', 880, 0.12, 0.5); AudioSys.beep('square', 1320, 0.16, 0.5); return; }
+      levels.level++; updateHud(); quizOL.classList.remove('visible'); startGame();
+    };
+    qRetry.onclick=()=>{ quizOL.classList.remove('visible'); gameOver('Fel svar på HLR-fråga'); };
+
+    quizOL.classList.add('visible');
+  }
+
+  function gameOver(reason){
+    gameState='over';
+    overReason.textContent = reason || 'Kollision med hinder';
+    overOL.classList.add('visible');
+    AudioSys.beep('sawtooth', 120, 0.2, 0.6);
+  }
+
+  // Hinderspawn – ibland singel, ibland dubbel med avstånd >= gapMin
+  function spawnObstacles(dt){
+    const p = levels.params();
+    spawnTimer += dt*1000; // ms
+    if(spawnTimer >= spawnInterval){
+      spawnTimer = 0;
+      // litet jitter i spawn för att undvika låst rytm
+      spawnInterval = p.spawn + irand(-60,60);
+      const laneX = road.x + 6; const laneW = road.w - 12;
+      const colorA = ['#ff7043','#ffd54f','#26c6da','#7e57c2','#66bb6a'][irand(0,4)];
+
+      const wA = irand(p.wMin, p.wMax);
+      let xA = irand(laneX, laneX + laneW - wA);
+      obstacles.push(new Obstacle(xA, wA, -50, p.speed, colorA));
+
+      // 35% chans på en andra samtida
+      if(Math.random()<0.35){
+        const colorB = ['#ffa726','#ffee58','#4dd0e1','#9575cd','#9ccc65'][irand(0,4)];
+        const wB = irand(p.wMin, p.wMax);
+        // försök hitta position med min gap
+        let attempts=8, xB;
+        while(attempts-->0){
+          xB = irand(laneX, laneX + laneW - wB);
+          if(Math.abs((xB+wB/2) - (xA+wA/2)) >= p.gapMin) break;
+        }
+        if(Math.abs((xB+wB/2) - (xA+wA/2)) >= p.gapMin){ obstacles.push(new Obstacle(xB, wB, -100, p.speed*1.02, colorB)); }
+      }
+    }
+  }
+
+  function drawRoad(scrollY){
+    // vägbakgrund
+    g.fillStyle = '#1a2230'; g.fillRect(0,0,canvas.width,canvas.height);
+    // vägkanter
+    g.fillStyle = '#36445b'; g.fillRect(road.x-18, 0, 18, canvas.height);
+    g.fillRect(road.x+road.w, 0, 18, canvas.height);
+    // asfalt
+    g.fillStyle = '#2a3447'; g.fillRect(road.x, 0, road.w, canvas.height);
+    // mittstreck (dashed)
+    g.fillStyle = '#cfd8dc';
+    const dashH=24, gap=24, offset = (scrollY % (dashH+gap));
+    for(let y=-dashH+offset; y<canvas.height; y+=dashH+gap){ g.fillRect(road.x+road.w/2-3, y, 6, dashH); }
+  }
+
+  function update(dt){
+    if(gameState!=='playing') return;
+    const p = levels.params();
+    distance += p.speed*dt; // används för level clear
+
+    spawnObstacles(dt);
+
+    // uppdatera objekt
+    player.update(dt, input, road);
+    for(const o of obstacles) o.update(dt);
+
+    // rensa offscreen
+    obstacles = obstacles.filter(o=>!o.offscreen(canvas.height));
+
+    // kollisioner
+    const a = player.aabb();
+    for(const o of obstacles){ if(intersects(a,o.aabb())){ gameState='over'; overReason.textContent='Kollision med hinder'; overOL.classList.add('visible'); AudioSys.beep('sawtooth', 140, 0.22, 0.6); return; } }
+
+    // nivå klar?
+    if(distance>=target){ distance=0; levelClear(); }
+  }
+
+  function render(){
+    const p = levels.params();
+    // scrollY bara för mittstreckens rörelse
+    const scrollY = performance.now()/1000 * p.speed*0.5;
+    drawRoad(scrollY);
+
+    // rita hinder
+    for(const o of obstacles) o.draw(g);
+
+    // rita spelare
+    player.draw(g);
+
+    // ev. progressindikator (diskret upptill)
+    const pct = clamp(distance / target, 0, 1);
+    g.fillStyle = '#101826'; g.fillRect(road.x, 6, road.w, 6);
+    g.fillStyle = '#29b6f6'; g.fillRect(road.x, 6, road.w*pct, 6);
+  }
+
+  function loop(t){
+    const now = t || performance.now();
+    const dt = Math.min(0.033, (now - lastTime)/1000 || 0); // cap 33ms
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // Init HUD och hiscore
+  hudHi.textContent = String(levels.hiscore);
+  updateHud();
+  requestAnimationFrame(loop);
+
+  // Gör startoverlay aktiv från början
+  startOL.classList.add('visible');
+
+  // Interaktivt: klick i canvas sätter fokus (så piltangenter fungerar på mobil m. tangentbord)
+  canvas.addEventListener('pointerdown', ()=>{ canvas.focus && canvas.focus(); });
+
+  // För tillgänglighet – space/enter startar från startmeny
+  window.addEventListener('keydown', (e)=>{
+    if((e.key===' '||e.key==='Enter') && gameState==='menu'){ startGame(); }
+  });
+
+  </script>
+</body>
+</html>
